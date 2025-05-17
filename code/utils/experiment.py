@@ -87,89 +87,50 @@ class ExperimentRunner:
         """데이터셋에 대한 실험 실행"""
         results = []
         for _, row in tqdm(data.iterrows(), total=len(data)):
-            prompt = self._make_prompt(row['err_sentence'])
-            response = self._call_api_single(prompt)
-            
-            # JSON 응답 파싱
             try:
-                if self.config.template_name == 'step1':
-                    # step1은 JSON 형식의 응답
-                    result_json = json.loads(response)
-                    corrected = result_json['corrected']
-                elif self.config.template_name == 'step2':
-                    # step2는 JSON 형식의 검증 결과
-                    result_json = json.loads(response)
-                    corrected = row['err_sentence']  # 검증 단계에서는 원문 유지
-                elif self.config.template_name == 'step3':
-                    # step3는 최종 교정문 또는 원문 유지
-                    corrected = response.strip()
-                else:
-                    corrected = response.strip()
-            except json.JSONDecodeError:
-                # JSON 파싱 실패 시 원본 응답 사용
-                corrected = response.strip()
-            
-            results.append({
-                'id': row['id'],
-                'cor_sentence': corrected
-            })
-        return pd.DataFrame(results)
-        
-    def run_multistep(self, data: pd.DataFrame) -> pd.DataFrame:
-        """3단계 API 호출을 통한 단계적 교정 실행"""
-        results = []
-        for _, row in tqdm(data.iterrows(), total=len(data)):
-            try:
+                current_text = row['err_sentence']
+                
                 # 1단계: 맞춤법과 띄어쓰기 교정
-                step1_prompt = self._make_prompt(row['err_sentence'])
+                step1_prompt = self._make_prompt(current_text)
                 step1_result = self._call_api_single(step1_prompt)
                 
-                # JSON 파싱 시도
                 try:
                     step1_json = json.loads(step1_result)
+                    current_text = step1_json.get('corrected', step1_result.strip())
                 except json.JSONDecodeError:
-                    # JSON 파싱 실패 시 대체 응답 만들기
-                    step1_json = {
-                        "corrected": step1_result.strip(),
-                        "edits": []
-                    }
+                    current_text = step1_result.strip()
                 
                 # 2단계: 규칙 검증
-                step2_prompt = self._make_prompt(json.dumps(step1_json, ensure_ascii=False))
+                step2_prompt = self._make_prompt(current_text)
                 step2_result = self._call_api_single(step2_prompt)
                 
-                # JSON 파싱 시도
                 try:
                     step2_json = json.loads(step2_result)
+                    if step2_json.get('flagged', False):
+                        # 오류가 있는 경우 3단계로 진행
+                        step3_prompt = self._make_prompt(current_text)
+                        step3_result = self._call_api_single(step3_prompt)
+                        current_text = step3_result.strip()
                 except json.JSONDecodeError:
-                    # JSON 파싱 실패 시 대체 응답 만들기
-                    step2_json = {
-                        "flagged": False
-                    }
-                
-                # 3단계: 최종 확정 또는 재교정
-                step3_prompt = self._make_prompt(json.dumps(step2_json, ensure_ascii=False))
-                final_result = self._call_api_single(step3_prompt)
+                    # JSON 파싱 실패 시 현재까지의 결과 유지
+                    pass
                 
                 results.append({
                     'id': row['id'],
-                    'cor_sentence': final_result.strip(),
-                    'step1_result': step1_json,
-                    'step2_result': step2_json
+                    'cor_sentence': current_text
                 })
+                
             except Exception as e:
                 print(f"Error processing row {row['id']}: {str(e)}")
                 # 오류 발생 시 원문 그대로 반환
                 results.append({
                     'id': row['id'],
-                    'cor_sentence': row['err_sentence'],
-                    'step1_result': {},
-                    'step2_result': {}
+                    'cor_sentence': row['err_sentence']
                 })
         return pd.DataFrame(results)
 
-    def run_template_experiment(self, train_data: pd.DataFrame, valid_data: pd.DataFrame) -> Dict:
-        """템플릿별 실험 실행"""
+    def run_experiment(self, train_data: pd.DataFrame, valid_data: pd.DataFrame) -> Dict:
+        """실험 실행"""
         print(f"\n=== {self.config.template_name} 템플릿 실험 ===")
         
         # 학습 데이터로 실험
@@ -180,27 +141,6 @@ class ExperimentRunner:
         # 검증 데이터로 실험
         print("\n[검증 데이터 실험]")
         valid_results = self.run(valid_data)
-        valid_recall = evaluate_correction(valid_data, valid_results)
-        
-        return {
-            'train_recall': train_recall,
-            'valid_recall': valid_recall,
-            'train_results': train_results,
-            'valid_results': valid_results
-        }
-        
-    def run_multistep_experiment(self, train_data: pd.DataFrame, valid_data: pd.DataFrame) -> Dict:
-        """3단계 API 호출을 사용한 실험 실행"""
-        print(f"\n=== 3단계 API 호출 실험 ===")
-        
-        # 학습 데이터로 실험
-        print("\n[학습 데이터 실험]")
-        train_results = self.run_multistep(train_data)
-        train_recall = evaluate_correction(train_data, train_results)
-        
-        # 검증 데이터로 실험
-        print("\n[검증 데이터 실험]")
-        valid_results = self.run_multistep(valid_data)
         valid_recall = evaluate_correction(valid_data, valid_results)
         
         return {
