@@ -41,8 +41,7 @@ class ExperimentRunner:
 {text}"""
         elif self.config.template_name == 'step2':
             return f"""아래 JSON 교정 결과가 **KR_ORTHOGRAPHY_RULES**를 모두 만족하는지 검사하십시오. 
-오류가 남아 있다면 `flagged=true`와 함께 어떤 규정을 위반했는지 항목별로 기술하고, 
-문장이 완벽하면 `flagged=false`만 리턴하십시오.
+오류가 남아 있다면 어떤 규정을 위반했는지 기술하고, 문장이 완벽하면 `flagged=false`만 리턴하십시오.
 
 ## 출력 예시
 {{
@@ -120,26 +119,53 @@ class ExperimentRunner:
         """3단계 API 호출을 통한 단계적 교정 실행"""
         results = []
         for _, row in tqdm(data.iterrows(), total=len(data)):
-            # 1단계: 맞춤법과 띄어쓰기 교정
-            step1_prompt = TEMPLATES['step1'].format(text=row['err_sentence'])
-            step1_result = self._call_api_single(step1_prompt)
-            step1_json = json.loads(step1_result)
-            
-            # 2단계: 규칙 검증
-            step2_prompt = TEMPLATES['step2'].format(text=json.dumps(step1_json, ensure_ascii=False))
-            step2_result = self._call_api_single(step2_prompt)
-            step2_json = json.loads(step2_result)
-            
-            # 3단계: 최종 확정 또는 재교정
-            step3_prompt = TEMPLATES['step3'].format(text=json.dumps(step2_json, ensure_ascii=False))
-            final_result = self._call_api_single(step3_prompt)
-            
-            results.append({
-                'id': row['id'],
-                'cor_sentence': final_result,
-                'step1_result': step1_json,
-                'step2_result': step2_json
-            })
+            try:
+                # 1단계: 맞춤법과 띄어쓰기 교정
+                step1_prompt = self._make_prompt(row['err_sentence'])
+                step1_result = self._call_api_single(step1_prompt)
+                
+                # JSON 파싱 시도
+                try:
+                    step1_json = json.loads(step1_result)
+                except json.JSONDecodeError:
+                    # JSON 파싱 실패 시 대체 응답 만들기
+                    step1_json = {
+                        "corrected": step1_result.strip(),
+                        "edits": []
+                    }
+                
+                # 2단계: 규칙 검증
+                step2_prompt = self._make_prompt(json.dumps(step1_json, ensure_ascii=False))
+                step2_result = self._call_api_single(step2_prompt)
+                
+                # JSON 파싱 시도
+                try:
+                    step2_json = json.loads(step2_result)
+                except json.JSONDecodeError:
+                    # JSON 파싱 실패 시 대체 응답 만들기
+                    step2_json = {
+                        "flagged": False
+                    }
+                
+                # 3단계: 최종 확정 또는 재교정
+                step3_prompt = self._make_prompt(json.dumps(step2_json, ensure_ascii=False))
+                final_result = self._call_api_single(step3_prompt)
+                
+                results.append({
+                    'id': row['id'],
+                    'cor_sentence': final_result.strip(),
+                    'step1_result': step1_json,
+                    'step2_result': step2_json
+                })
+            except Exception as e:
+                print(f"Error processing row {row['id']}: {str(e)}")
+                # 오류 발생 시 원문 그대로 반환
+                results.append({
+                    'id': row['id'],
+                    'cor_sentence': row['err_sentence'],
+                    'step1_result': {},
+                    'step2_result': {}
+                })
         return pd.DataFrame(results)
 
     def run_template_experiment(self, train_data: pd.DataFrame, valid_data: pd.DataFrame) -> Dict:
